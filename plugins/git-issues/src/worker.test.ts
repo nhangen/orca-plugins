@@ -594,6 +594,89 @@ const sameNameHost = (paths: string[], terminals: { id: string }[] = [{ id: 'ter
   })
 }
 
+test('a listed workspace ID resolves two idle main clones without an Orca CLI lookup', withTempWorkspaces(
+  ['wb-alice', 'wb-bob'],
+  async ([alice, bob]) => {
+    const calls: string[][] = []
+    const entry = (path: string, id: string) => ({ id, kind: 'worktree', name: 'main', path, branch: 'main', hostId: null })
+    const host = baseHost([entry(alice, 'identity:alice'), entry(bob, 'identity:bob')], {
+      'workspace.readContext': { branch: 'main', displayName: 'main', terminals: [], workspaceId: 'identity:bob' }
+    })
+    await withOrca(terminalShowStub({}, calls), async () => {
+      const worker = await mountWorker(main, { host })
+      const result = (await worker.request('repo.getContext', { hintPath: alice })) as any
+      assert.equal(result.workspacePath, bob)
+      assert.equal(result.ambiguous, false)
+      assert.equal(result.resolvedBy, 'workspace-id')
+      assert.deepEqual(calls, [])
+      await worker.deactivate()
+    })
+  }
+))
+
+test('a focus switch between idle main clones is visible while the worker collects', withTempWorkspaces(
+  ['wb-alice', 'wb-bob'],
+  async ([alice, bob]) => {
+    const entry = (path: string, id: string) => ({ id, kind: 'worktree', name: 'main', path, branch: 'main', hostId: null })
+    let workspaceId = 'identity:alice'
+    const host = baseHost([], {
+      'workspace.readContext': () => ({ branch: 'main', displayName: 'main', terminals: [], workspaceId }),
+      'workspace.list': () => {
+        workspaceId = 'identity:bob'
+        return { workspaces: [entry(alice, 'identity:alice'), entry(bob, 'identity:bob')], truncated: false }
+      }
+    })
+    const worker = await mountWorker(main, { host })
+    const moved = (await worker.request('repo.getContext')) as any
+    assert.equal(moved.workspacePath, alice)
+    assert.equal(moved.focusMoved, true)
+    const current = (await worker.request('repo.getContext')) as any
+    assert.equal(current.workspacePath, bob)
+    assert.equal(current.focusMoved, false)
+    await worker.deactivate()
+  }
+))
+
+test('an unlisted workspace ID preserves legacy CLI resolution', withTempWorkspaces(
+  ['wb-alice', 'wb-bob'],
+  async ([alice, bob]) => {
+    const entry = (path: string, id: string) => ({ id, kind: 'worktree', name: 'main', path, branch: 'main', hostId: null })
+    const host = baseHost([entry(alice, 'identity:alice'), entry(bob, 'identity:bob')], {
+      'workspace.readContext': {
+        branch: 'main', displayName: 'main', terminals: [{ id: 'term-bob' }], workspaceId: 'identity:unlisted'
+      }
+    })
+    await withOrca(terminalShowStub({ 'term-bob': showPath(bob) }, []), async () => {
+      const worker = await mountWorker(main, { host })
+      const result = (await worker.request('repo.getContext')) as any
+      assert.equal(result.workspacePath, bob)
+      assert.equal(result.ambiguous, false)
+      assert.equal(result.resolvedBy, 'terminal')
+      await worker.deactivate()
+    })
+  }
+))
+
+test('agent correlation prefers the list-compatible ID over the raw ID', withTempWorkspaces(
+  ['wb-alice', 'wb-bob'],
+  async ([alice, bob]) => {
+    const entry = (path: string, id: string) => ({ id, kind: 'worktree', name: 'main', path, branch: 'main', hostId: null })
+    const host = baseHost([entry(alice, 'identity:alice'), entry(bob, 'identity:bob')], {
+      'workspace.readContext': { branch: 'main', displayName: 'main', terminals: [{ id: 'term-bob' }] }
+    })
+    const worker = await mountWorker(main, { host })
+    await worker.emit('agent.status.changed', {
+      workspaceId: 'raw-bob', workspaceListId: 'identity:bob', terminalId: 'term-bob',
+      paneKey: 'p1', state: 'working', receivedAt: 1
+    })
+    const result = (await worker.request('repo.getContext')) as any
+    assert.equal(result.workspacePath, bob)
+    assert.equal(result.ambiguous, false)
+    assert.equal(result.resolvedBy, 'terminal')
+    await worker.deactivate()
+  }
+))
+
 test('a focused terminal resolved through the orca CLI join ends the ambiguity', withTempWorkspaces(
   ['wb-alice', 'wb-bob'],
   async ([alice, bob]) => {

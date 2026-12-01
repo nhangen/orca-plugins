@@ -11,12 +11,6 @@ import type { GitBranch, GitIssue, GitPullRequest, RepoCandidate, RepoContext, R
 
 const exec = promisify(execFile)
 const STORAGE_KEY = 'latestContext'
-// Orca reports the focused workspace as {branch, displayName, terminalIds} only, and names every
-// root clone after its branch, so separate repos on their default branch are indistinguishable by
-// branch+name. In order, the ways out: a focused terminal joined to its worktree through the orca
-// CLI; a terminal an agent.status.changed event tied to a workspace; the panel's per-workspace
-// hint; and last, the user's pick, stored per branch+name key and so shared by every workspace
-// that key matches.
 const CHOICES_KEY = 'workspaceChoices'
 
 export interface WorkerState {
@@ -492,6 +486,7 @@ export interface FocusedTerminal {
 }
 
 export interface FocusedContext {
+  workspaceId?: string | null
   branch?: string | null
   displayName?: string | null
   terminals?: FocusedTerminal[] | null
@@ -641,6 +636,13 @@ export function resolveWorkspace(
   const activeBranch = context?.branch ? stripRef(context.branch) : null
   const displayName = context?.displayName ?? null
   const key = choiceKey(activeBranch, displayName)
+  if (context?.workspaceId) {
+    const listed = workspaces.find((w) => w.id === context.workspaceId)
+    if (listed?.path && isLocalWorkspace(listed)) {
+      return { workspacePath: listed.path, activeBranch, key, ambiguous: false, resolvedBy: 'workspace-id', candidates: [] }
+    }
+  }
+
   const pool = workspaces.filter((w) => Boolean(w.path) && isLocalWorkspace(w))
 
   const isGeneric = (p: string): boolean => {
@@ -783,9 +785,12 @@ export function resolveWorkspace(
 }
 
 function recordTerminalOwner(state: WorkerState, payload: unknown): void {
-  const event = payload as { workspaceId?: unknown; terminalId?: unknown } | null
-  if (typeof event?.workspaceId === 'string' && typeof event.terminalId === 'string' && event.terminalId.length > 0) {
-    rememberBounded(state.terminalOwners, event.terminalId, event.workspaceId)
+  const event = payload as { workspaceId?: unknown; workspaceListId?: unknown; terminalId?: unknown } | null
+  const workspaceId = typeof event?.workspaceListId === 'string' && event.workspaceListId.length > 0
+    ? event.workspaceListId
+    : event?.workspaceId
+  if (typeof workspaceId === 'string' && typeof event?.terminalId === 'string' && event.terminalId.length > 0) {
+    rememberBounded(state.terminalOwners, event.terminalId, workspaceId)
   }
 }
 
@@ -793,7 +798,7 @@ function focusKey(context: FocusedContext | null): string {
   const ids = (Array.isArray(context?.terminals) ? context.terminals : [])
     .map((t) => (typeof t?.id === 'string' ? t.id : ''))
     .sort()
-  return JSON.stringify([context?.branch ?? null, context?.displayName ?? null, ids])
+  return JSON.stringify([context?.workspaceId ?? null, context?.branch ?? null, context?.displayName ?? null, ids])
 }
 
 /** The workspace a focused terminal belongs to, when agent events have tied its terminal to one. */
@@ -1004,8 +1009,6 @@ export default function activate(orca: OrcaWorkerApi): void {
     return publish(orca, state, fresh)
   })
 
-  // Correlate agent terminals with workspaces: agent.status.changed is the only plugin-visible
-  // signal that carries both terminalId and workspaceId, and readContext carries terminal ids.
   orca.events.on('agent.status.changed', (payload: unknown) => {
     recordTerminalOwner(state, payload)
   })

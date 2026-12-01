@@ -82,13 +82,14 @@ Yes. The plugin parses standard HTTPS remotes (`https://github.com/owner/repo.gi
 
 As a trusted worker, the plugin also runs `git`, `gh`, and the Orca CLI (`orca terminal show`, `orca environment list`, `orca worktree ps`) directly. That last command returns terminal metadata and a preview of the terminal's output, which no declared capability covers; the plugin reads only `worktreePath` from it.
 
-### Why does the panel show the wrong repo when several main clones are on `main`?
-Orca's plugin API reports the focused workspace as `{branch, displayName}` only — no path or workspace id — and Orca names every root clone after its checked-out branch (`main`). When two or more local repositories sit on the same branch with the same name, the plugin cannot tell which one you focused, so the panel shows a **workspace picker at the top**. Choose your repo and the pick is remembered for that branch + name, across worker restarts.
+### How does the panel distinguish several clones on `main`?
 
-Two signals identify the focused workspace exactly, in this order:
+On Orca host API 1.7 or newer, the panel first matches the focused `workspaceId` against `workspace.list`. A matching local workspace needs no terminal, agent event, or picker. Workspace switches are detected even when both clones have the same branch and display name.
+
+On older hosts or when the ID does not identify a usable local workspace, the plugin falls back to branch/name matching. When that is ambiguous, it tries these signals in order before showing the workspace picker:
 
 1. **Orca CLI join**: when the focus is ambiguous, the plugin runs the Orca app's own CLI, `orca terminal show --terminal=<id> --json`, for up to three of the focused workspace's terminals, and reads each terminal's `worktreePath`. For a terminal on a paired server, it retries with `--environment=<server>` for each environment in `orca environment list`. This is not a documented plugin contract, so any unexpected output counts as "no signal". The command also returns a preview of the terminal's output. The plugin parses it in memory and never logs or stores it. The join was verified on Orca 1.4.255 only; if an older build answers differently, the join finds nothing and the plugin falls back.
-2. **Agent correlation**: `agent.status.changed` events tie terminal ids to workspace ids; a terminal that has reported status once pins its workspace.
+2. **Agent correlation**: `agent.status.changed` events tie terminal IDs to workspace IDs (using `workspaceListId` when available); a terminal that has reported status once pins its workspace.
 
 Either signal resolves the focus with no picker. For an SSH or hosted workspace, the remote workspace's project name or the terminal's worktree path also names the repo. When no listed local workspace matches it, the plugin looks for a local clone with that folder name beside your known workspaces and under `~/code`, `~/Projects`, `~/src`, `~/dev`, `~/workspace`, `~/workspaces`, and `~/ML-AI`, and opens that clone directly.
 
