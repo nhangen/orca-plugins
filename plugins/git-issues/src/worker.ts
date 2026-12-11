@@ -318,7 +318,7 @@ const REST_PAGE_SIZE = 100
 
 function runGh(args: string[], cwd: string): Promise<{ stdout: string }> {
   if (testHooks.execGh) return testHooks.execGh(args)
-  return exec('gh', args, { cwd, env: EXEC_ENV, timeout: 15000 })
+  return exec('gh', args, { cwd, env: EXEC_ENV, timeout: 15000, maxBuffer: 8 * 1024 * 1024 })
 }
 
 /** Why the gh CLI failed, for an error message that would otherwise name only the REST fallback's failure. */
