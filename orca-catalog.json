@@ -18,6 +18,58 @@
       },
       "releases": [
         {
+          "version": "0.1.10",
+          "commit": "aa5f00f4d4a546a2f729f888f635b1e579b9bfc9",
+          "contentHash": "3fe38dd7470b21b7a411cf0e61ac273904cde97d37d4e9778b4da70c6c3f27fb",
+          "execution": "trusted-worker",
+          "minimumOrca": "1.4.248",
+          "name": "Git Issues, PRs & Branches",
+          "contributes": [
+            {
+              "kind": "panels",
+              "name": "Git Issues, PRs & Branches"
+            },
+            {
+              "kind": "events",
+              "name": "workspace.changed"
+            },
+            {
+              "kind": "events",
+              "name": "agent.status.changed"
+            }
+          ],
+          "capabilities": [
+            "storage:own",
+            "workspace:read",
+            "agent:read"
+          ],
+          "images": {
+            "icon": {
+              "path": "plugins/git-issues/assets/icon.png",
+              "alt": "Git Issues, PRs & Branches",
+              "sha256": "94af8f3325d7353bacd1dd8627cd16ce68dc6e49942b01137e53a8db2ff7f0b6",
+              "width": 256,
+              "height": 256
+            },
+            "cover": {
+              "path": "plugins/git-issues/assets/cover.png",
+              "alt": "Git Issues, PRs & Branches for Orca",
+              "sha256": "9404088cf0265d5034cd14e191c3aa8efc9173463ae9e3e00afc535f89bd2980",
+              "width": 1600,
+              "height": 1000
+            },
+            "screenshots": [
+              {
+                "path": "plugins/git-issues/assets/screenshot.png",
+                "alt": "Git Issues, PRs and Branches panel with synthetic example repository data",
+                "sha256": "00f5fd78e28559d4a003a3cfeaed056c2a74a813ff4cd1db44f4071ddd06b3f6",
+                "width": 1280,
+                "height": 896
+              }
+            ]
+          }
+        },
+        {
           "version": "0.1.9",
           "commit": "d33d2a0190d33e85d2a456719f88f3d41a10225b",
           "contentHash": "2ea1db938be4d2f8cb7d19f79c0ae12b96a8ff4c9e0f379c946d127c294397b4",
