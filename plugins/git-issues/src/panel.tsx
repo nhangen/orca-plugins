@@ -354,7 +354,7 @@ export default function Panel() {
 
   const openCount = allIssues.filter((i) => i.state === 'OPEN').length
   const closedCount = allIssues.filter((i) => i.state === 'CLOSED').length
-  const openPRCount = allPRs.filter((p) => p.state === 'OPEN' && !p.isDraft).length
+  const openPRCount = allPRs.filter((p) => p.state === 'OPEN').length
   const draftPRCount = allPRs.filter((p) => p.state === 'OPEN' && p.isDraft).length
   const mergedPRCount = allPRs.filter((p) => p.state === 'MERGED').length
   const closedPRCount = allPRs.filter((p) => p.state === 'CLOSED').length
@@ -373,7 +373,7 @@ export default function Panel() {
   })
 
   const filteredPRs = allPRs.filter((pr) => {
-    if (currentPrFilter === 'open' && (pr.state !== 'OPEN' || pr.isDraft)) return false
+    if (currentPrFilter === 'open' && pr.state !== 'OPEN') return false
     if (currentPrFilter === 'draft' && (pr.state !== 'OPEN' || !pr.isDraft)) return false
     if (currentPrFilter === 'merged' && pr.state !== 'MERGED') return false
     if (currentPrFilter === 'closed' && pr.state !== 'CLOSED') return false
@@ -487,7 +487,7 @@ export default function Panel() {
           </Stack>
         </Tab>
 
-        <Tab value="prs" label={`PRs ${openPRCount + draftPRCount}`}>
+        <Tab value="prs" label={`PRs ${openPRCount}`}>
           <Stack gap="sm">
             <Toolbar
               search={prText}

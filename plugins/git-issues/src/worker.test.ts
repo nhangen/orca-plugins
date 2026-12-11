@@ -55,6 +55,69 @@ feature/xyz|*|origin/feature/xyz|Work in progress|2026-11-10
   assert.equal(result.branches[1].isHead, true)
 })
 
+test('fetchPullRequests reads open items separately so recent history cannot truncate them', async () => {
+  const calls: string[][] = []
+  main.testHooks.execGh = async (args) => {
+    calls.push(args)
+    const state = args[args.indexOf('--state') + 1]
+    if (state === 'open') {
+      return {
+        stdout: JSON.stringify([
+          { number: 3, title: 'Old but open', state: 'OPEN', isDraft: false, url: 'https://example.test/3', updatedAt: '2020-01-01T00:00:00Z', labels: [] }
+        ])
+      }
+    }
+    if (state === 'closed') {
+      return {
+        stdout: JSON.stringify([
+          { number: 2, title: 'Merged recently', state: 'MERGED', isDraft: false, url: 'https://example.test/2', updatedAt: '2025-01-01T00:00:00Z', mergedAt: '2025-01-01T00:00:00Z', labels: [] }
+        ])
+      }
+    }
+    throw new Error(`unexpected state ${state}`)
+  }
+  try {
+    const result = await main.fetchPullRequests('example/repo', process.cwd())
+    assert.deepEqual(result.pullRequests.map((p) => p.number).sort(), [2, 3])
+    assert.equal(result.pullRequests.find((p) => p.number === 2)?.state, 'MERGED')
+    const states = calls.map((args) => args[args.indexOf('--state') + 1]).sort()
+    assert.deepEqual(states, ['closed', 'open'])
+  } finally {
+    main.testHooks.execGh = null
+  }
+})
+
+test('fetchGitHubIssues reads open items separately so recent history cannot truncate them', async () => {
+  const calls: string[][] = []
+  main.testHooks.execGh = async (args) => {
+    calls.push(args)
+    const state = args[args.indexOf('--state') + 1]
+    if (state === 'open') {
+      return {
+        stdout: JSON.stringify([
+          { number: 42, title: 'Old but open', state: 'OPEN', url: 'https://example.test/42', updatedAt: '2020-01-01T00:00:00Z', labels: [] }
+        ])
+      }
+    }
+    if (state === 'closed') {
+      return {
+        stdout: JSON.stringify([
+          { number: 41, title: 'Closed recently', state: 'CLOSED', url: 'https://example.test/41', updatedAt: '2025-01-01T00:00:00Z', labels: [] }
+        ])
+      }
+    }
+    throw new Error(`unexpected state ${state}`)
+  }
+  try {
+    const result = await main.fetchGitHubIssues('example/repo', process.cwd())
+    assert.deepEqual(result.issues.map((i) => i.number).sort(), [41, 42])
+    const states = calls.map((args) => args[args.indexOf('--state') + 1]).sort()
+    assert.deepEqual(states, ['closed', 'open'])
+  } finally {
+    main.testHooks.execGh = null
+  }
+})
+
 test('worker registers repo.getContext handler and answers requests', async () => {
   const host = mockHost({
     capabilities: ['storage:own', 'workspace:read', 'agent:read'],
