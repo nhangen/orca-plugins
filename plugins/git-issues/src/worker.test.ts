@@ -197,7 +197,9 @@ test('the REST fallback stops paging at the open and history budgets', async () 
   main.testHooks.execGh = async () => {
     throw new Error('gh unavailable')
   }
+  const urls: string[] = []
   main.testHooks.fetch = async (url) => {
+    urls.push(url)
     const state = url.includes('state=open') ? 'open' : 'closed'
     pages[state] += 1
     const number = (state === 'open' ? 1000 : 2000) + pages[state]
@@ -210,6 +212,8 @@ test('the REST fallback stops paging at the open and history budgets', async () 
     const result = await main.fetchPullRequests('example/repo', process.cwd())
     assert.equal(result.error, undefined)
     assert.deepEqual(pages, { open: 10, closed: 2 })
+    assert.ok(urls.some((u) => u.includes('/pulls?state=open&per_page=100')))
+    assert.ok(urls.some((u) => u.includes('/pulls?state=closed&per_page=100')))
     assert.equal(result.pullRequests.length, 12)
   } finally {
     main.testHooks.execGh = null
