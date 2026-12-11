@@ -314,6 +314,7 @@ const GITHUB_API_HEADERS = {
  */
 const OPEN_LIMIT = 1000
 const HISTORY_LIMIT = 200
+const REST_PAGE_SIZE = 100
 
 function runGh(args: string[], cwd: string): Promise<{ stdout: string }> {
   if (testHooks.execGh) return testHooks.execGh(args)
@@ -339,7 +340,7 @@ async function fetchAllPages(url: string, maxPages: number): Promise<any[]> {
   const items: any[] = []
   let next: string | null = url
   for (let page = 0; next && page < maxPages; page++) {
-    const response = await fetch(next, { headers: GITHUB_API_HEADERS })
+    const response = await (testHooks.fetch ?? fetch)(next, { headers: GITHUB_API_HEADERS })
     if (!response.ok) throw new Error(`HTTP ${response.status} ${response.statusText}`)
     const raw = await response.json()
     if (!Array.isArray(raw)) throw new Error('unexpected GitHub API response')
@@ -468,8 +469,14 @@ export async function fetchGitHubIssues(repoSlug: string, cwd: string): Promise<
   // Option B: Public GitHub REST API fallback
   try {
     const [open, closed] = await Promise.all([
-      fetchAllPages(`https://api.github.com/repos/${repoSlug}/issues?state=open&per_page=100`, OPEN_LIMIT / 100),
-      fetchAllPages(`https://api.github.com/repos/${repoSlug}/issues?state=closed&per_page=100`, HISTORY_LIMIT / 100)
+      fetchAllPages(
+        `https://api.github.com/repos/${repoSlug}/issues?state=open&per_page=${REST_PAGE_SIZE}`,
+        Math.ceil(OPEN_LIMIT / REST_PAGE_SIZE)
+      ),
+      fetchAllPages(
+        `https://api.github.com/repos/${repoSlug}/issues?state=closed&per_page=${REST_PAGE_SIZE}`,
+        Math.ceil(HISTORY_LIMIT / REST_PAGE_SIZE)
+      )
     ])
     // Exclude pull requests (GitHub API returns PRs in issues endpoint if pull_request key exists)
     const issues = dedupeByNumber(
@@ -504,8 +511,14 @@ export async function fetchPullRequests(
   // Option B: Public GitHub REST API fallback
   try {
     const [open, closed] = await Promise.all([
-      fetchAllPages(`https://api.github.com/repos/${repoSlug}/pulls?state=open&per_page=100`, OPEN_LIMIT / 100),
-      fetchAllPages(`https://api.github.com/repos/${repoSlug}/pulls?state=closed&per_page=100`, HISTORY_LIMIT / 100)
+      fetchAllPages(
+        `https://api.github.com/repos/${repoSlug}/pulls?state=open&per_page=${REST_PAGE_SIZE}`,
+        Math.ceil(OPEN_LIMIT / REST_PAGE_SIZE)
+      ),
+      fetchAllPages(
+        `https://api.github.com/repos/${repoSlug}/pulls?state=closed&per_page=${REST_PAGE_SIZE}`,
+        Math.ceil(HISTORY_LIMIT / REST_PAGE_SIZE)
+      )
     ])
     const pullRequests = dedupeByNumber([...open, ...closed].map((item) => mapRestPullRequest(item, repoSlug)))
     return { pullRequests }
@@ -1008,8 +1021,9 @@ export const testHooks: {
   afterChoicesRead: (() => Promise<void>) | null
   execOrca: ((cli: string, args: string[]) => Promise<{ stdout: string }>) | null
   execGh: ((args: string[]) => Promise<{ stdout: string }>) | null
+  fetch: ((url: string, init?: RequestInit) => Promise<Response>) | null
   cloneRoots: string[] | null
-} = { beforePublish: null, afterChoicesRead: null, execOrca: null, execGh: null, cloneRoots: null }
+} = { beforePublish: null, afterChoicesRead: null, execOrca: null, execGh: null, fetch: null, cloneRoots: null }
 
 async function publish(orca: OrcaWorkerApi, state: WorkerState, context: RepoContext): Promise<RepoContext> {
   if (testHooks.beforePublish) await testHooks.beforePublish(context)

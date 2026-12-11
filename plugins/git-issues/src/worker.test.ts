@@ -77,6 +77,9 @@ test('fetchPullRequests reads open items separately so recent history cannot tru
     }
     throw new Error(`unexpected state ${state}`)
   }
+  main.testHooks.fetch = async () => {
+    throw new Error('unexpected network call')
+  }
   try {
     const result = await main.fetchPullRequests('example/repo', process.cwd())
     assert.deepEqual(result.pullRequests.map((p) => p.number).sort(), [2, 3])
@@ -86,6 +89,7 @@ test('fetchPullRequests reads open items separately so recent history cannot tru
     assert.deepEqual(limits, { open: '1000', closed: '200' })
   } finally {
     main.testHooks.execGh = null
+    main.testHooks.fetch = null
   }
 })
 
@@ -110,6 +114,9 @@ test('fetchGitHubIssues reads open items separately so recent history cannot tru
     }
     throw new Error(`unexpected state ${state}`)
   }
+  main.testHooks.fetch = async () => {
+    throw new Error('unexpected network call')
+  }
   try {
     const result = await main.fetchGitHubIssues('example/repo', process.cwd())
     assert.deepEqual(result.issues.map((i) => i.number).sort(), [41, 42])
@@ -117,6 +124,78 @@ test('fetchGitHubIssues reads open items separately so recent history cannot tru
     assert.deepEqual(limits, { open: '1000', closed: '200' })
   } finally {
     main.testHooks.execGh = null
+    main.testHooks.fetch = null
+  }
+})
+
+function jsonResponse(body: unknown, next?: string): Response {
+  return new Response(JSON.stringify(body), {
+    status: 200,
+    headers: next ? { link: `<${next}>; rel="next"` } : {}
+  })
+}
+
+test('the REST fallback reads open issues across pages, separately from history, and drops PRs', async () => {
+  const urls: string[] = []
+  main.testHooks.execGh = async () => {
+    throw new Error('gh unavailable')
+  }
+  main.testHooks.fetch = async (url) => {
+    urls.push(url)
+    if (url.includes('state=open') && !url.includes('page=2')) {
+      return jsonResponse(
+        [{ number: 9, title: 'Newer open', state: 'open', html_url: 'https://example.test/9', updated_at: '2025-01-01T00:00:00Z', labels: [] }],
+        'https://api.github.com/repos/example/repo/issues?state=open&per_page=100&page=2'
+      )
+    }
+    if (url.includes('state=open')) {
+      return jsonResponse([
+        { number: 1, title: 'Old but open', state: 'open', html_url: 'https://example.test/1', updated_at: '2020-01-01T00:00:00Z', labels: [] },
+        { number: 8, title: 'A PR', state: 'open', html_url: 'https://example.test/8', updated_at: '2025-01-01T00:00:00Z', labels: [], pull_request: {} }
+      ])
+    }
+    if (url.includes('state=closed')) {
+      return jsonResponse([
+        { number: 7, title: 'Closed recently', state: 'closed', html_url: 'https://example.test/7', updated_at: '2025-01-01T00:00:00Z', labels: [] }
+      ])
+    }
+    throw new Error(`unexpected url ${url}`)
+  }
+  try {
+    const result = await main.fetchGitHubIssues('example/repo', process.cwd())
+    assert.equal(result.error, undefined)
+    assert.deepEqual(result.issues.map((i) => i.number).sort((a, b) => a - b), [1, 7, 9])
+    assert.ok(urls.some((u) => u.includes('/issues?state=open&per_page=100')))
+    assert.ok(urls.some((u) => u.includes('/issues?state=closed&per_page=100')))
+    assert.ok(urls.some((u) => u.includes('page=2')))
+  } finally {
+    main.testHooks.execGh = null
+    main.testHooks.fetch = null
+  }
+})
+
+test('the REST fallback stops paging at the open and history budgets', async () => {
+  const pages = { open: 0, closed: 0 }
+  main.testHooks.execGh = async () => {
+    throw new Error('gh unavailable')
+  }
+  main.testHooks.fetch = async (url) => {
+    const state = url.includes('state=open') ? 'open' : 'closed'
+    pages[state] += 1
+    const number = (state === 'open' ? 1000 : 2000) + pages[state]
+    return jsonResponse(
+      [{ number, title: `PR ${number}`, state, html_url: `https://example.test/${number}`, updated_at: '2025-01-01T00:00:00Z', labels: [], head: {}, base: {} }],
+      `${url.split('&page=')[0]}&page=${pages[state] + 1}`
+    )
+  }
+  try {
+    const result = await main.fetchPullRequests('example/repo', process.cwd())
+    assert.equal(result.error, undefined)
+    assert.deepEqual(pages, { open: 10, closed: 2 })
+    assert.equal(result.pullRequests.length, 12)
+  } finally {
+    main.testHooks.execGh = null
+    main.testHooks.fetch = null
   }
 })
 
