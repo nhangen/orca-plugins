@@ -55,6 +55,189 @@ feature/xyz|*|origin/feature/xyz|Work in progress|2026-11-10
   assert.equal(result.branches[1].isHead, true)
 })
 
+test('fetchPullRequests reads open items separately so recent history cannot truncate them', async () => {
+  const calls: string[][] = []
+  main.testHooks.execGh = async (args) => {
+    calls.push(args)
+    const state = args[args.indexOf('--state') + 1]
+    if (state === 'open') {
+      return {
+        stdout: JSON.stringify([
+          { number: 3, title: 'Old but open', state: 'OPEN', isDraft: false, url: 'https://example.test/3', updatedAt: '2020-01-01T00:00:00Z', labels: [] }
+        ])
+      }
+    }
+    if (state === 'closed') {
+      return {
+        stdout: JSON.stringify([
+          { number: 2, title: 'Merged recently', state: 'MERGED', isDraft: false, url: 'https://example.test/2', updatedAt: '2025-01-01T00:00:00Z', mergedAt: '2025-01-01T00:00:00Z', labels: [] },
+          { number: 3, title: 'Old but open', state: 'MERGED', isDraft: false, url: 'https://example.test/3', updatedAt: '2025-01-02T00:00:00Z', mergedAt: '2025-01-02T00:00:00Z', labels: [] }
+        ])
+      }
+    }
+    throw new Error(`unexpected state ${state}`)
+  }
+  main.testHooks.fetch = async () => {
+    throw new Error('unexpected network call')
+  }
+  try {
+    const result = await main.fetchPullRequests('example/repo', process.cwd())
+    assert.deepEqual(result.pullRequests.map((p) => p.number).sort(), [2, 3])
+    assert.equal(result.pullRequests.find((p) => p.number === 2)?.state, 'MERGED')
+    assert.equal(result.pullRequests.find((p) => p.number === 3)?.state, 'OPEN')
+    const limits = Object.fromEntries(calls.map((args) => [args[args.indexOf('--state') + 1], args[args.indexOf('--limit') + 1]]))
+    assert.deepEqual(limits, { open: '1000', closed: '200' })
+  } finally {
+    main.testHooks.execGh = null
+    main.testHooks.fetch = null
+  }
+})
+
+test('fetchGitHubIssues reads open items separately so recent history cannot truncate them', async () => {
+  const calls: string[][] = []
+  main.testHooks.execGh = async (args) => {
+    calls.push(args)
+    const state = args[args.indexOf('--state') + 1]
+    if (state === 'open') {
+      return {
+        stdout: JSON.stringify([
+          { number: 42, title: 'Old but open', state: 'OPEN', url: 'https://example.test/42', updatedAt: '2020-01-01T00:00:00Z', labels: [] }
+        ])
+      }
+    }
+    if (state === 'closed') {
+      return {
+        stdout: JSON.stringify([
+          { number: 41, title: 'Closed recently', state: 'CLOSED', url: 'https://example.test/41', updatedAt: '2025-01-01T00:00:00Z', labels: [] }
+        ])
+      }
+    }
+    throw new Error(`unexpected state ${state}`)
+  }
+  main.testHooks.fetch = async () => {
+    throw new Error('unexpected network call')
+  }
+  try {
+    const result = await main.fetchGitHubIssues('example/repo', process.cwd())
+    assert.deepEqual(result.issues.map((i) => i.number).sort(), [41, 42])
+    const limits = Object.fromEntries(calls.map((args) => [args[args.indexOf('--state') + 1], args[args.indexOf('--limit') + 1]]))
+    assert.deepEqual(limits, { open: '1000', closed: '200' })
+  } finally {
+    main.testHooks.execGh = null
+    main.testHooks.fetch = null
+  }
+})
+
+function jsonResponse(body: unknown, next?: string): Response {
+  return new Response(JSON.stringify(body), {
+    status: 200,
+    headers: next ? { link: `<${next}>; rel="next"` } : {}
+  })
+}
+
+test('the REST fallback reads open issues across pages, separately from history, and drops PRs', async () => {
+  const urls: string[] = []
+  main.testHooks.execGh = async () => {
+    throw new Error('gh unavailable')
+  }
+  main.testHooks.fetch = async (url) => {
+    urls.push(url)
+    if (url.includes('state=open') && !url.includes('page=2')) {
+      return jsonResponse(
+        [{ number: 9, title: 'Newer open', state: 'open', html_url: 'https://example.test/9', updated_at: '2025-01-01T00:00:00Z', labels: [] }],
+        'https://api.github.com/repos/example/repo/issues?state=open&per_page=100&page=2'
+      )
+    }
+    if (url.includes('state=open')) {
+      return jsonResponse([
+        { number: 1, title: 'Old but open', state: 'open', html_url: 'https://example.test/1', updated_at: '2020-01-01T00:00:00Z', labels: [] },
+        { number: 8, title: 'A PR', state: 'open', html_url: 'https://example.test/8', updated_at: '2025-01-01T00:00:00Z', labels: [], pull_request: {} }
+      ])
+    }
+    if (url.includes('state=closed')) {
+      return jsonResponse([
+        { number: 7, title: 'Closed recently', state: 'closed', html_url: 'https://example.test/7', updated_at: '2025-01-01T00:00:00Z', labels: [] }
+      ])
+    }
+    throw new Error(`unexpected url ${url}`)
+  }
+  try {
+    const result = await main.fetchGitHubIssues('example/repo', process.cwd())
+    assert.equal(result.error, undefined)
+    assert.deepEqual(result.issues.map((i) => i.number).sort((a, b) => a - b), [1, 7, 9])
+    assert.ok(urls.some((u) => u.includes('/issues?state=open&per_page=100')))
+    assert.ok(urls.some((u) => u.includes('/issues?state=closed&per_page=100')))
+    assert.ok(urls.some((u) => u.includes('page=2')))
+  } finally {
+    main.testHooks.execGh = null
+    main.testHooks.fetch = null
+  }
+})
+
+test('a REST failure after gh fails reports both causes', async () => {
+  main.testHooks.execGh = async () => {
+    throw Object.assign(new Error('Command failed: gh'), { stderr: 'gh: To get started with GitHub CLI, please run: gh auth login\n' })
+  }
+  main.testHooks.fetch = async () => new Response('{}', { status: 403, statusText: 'rate limit exceeded' })
+  try {
+    const issues = await main.fetchGitHubIssues('example/repo', process.cwd())
+    assert.match(issues.error ?? '', /HTTP 403/)
+    assert.match(issues.error ?? '', /gh auth login/)
+    const prs = await main.fetchPullRequests('example/repo', process.cwd())
+    assert.match(prs.error ?? '', /HTTP 403/)
+    assert.match(prs.error ?? '', /gh auth login/)
+  } finally {
+    main.testHooks.execGh = null
+    main.testHooks.fetch = null
+  }
+})
+
+test('the gh reason in a fallback error is one bounded line', async () => {
+  main.testHooks.execGh = async () => {
+    throw Object.assign(new Error('Command failed: gh'), { stderr: `first line ${'x'.repeat(1000)}\nsecond line\n` })
+  }
+  main.testHooks.fetch = async () => new Response('{}', { status: 403, statusText: 'rate limit exceeded' })
+  try {
+    const { error } = await main.fetchGitHubIssues('example/repo', process.cwd())
+    const reason = (error ?? '').split('(gh CLI: ')[1] ?? ''
+    assert.ok(reason.startsWith('first line'))
+    assert.ok(!reason.includes('second line'))
+    assert.ok(reason.length <= 302)
+  } finally {
+    main.testHooks.execGh = null
+    main.testHooks.fetch = null
+  }
+})
+
+test('the REST fallback stops paging at the open and history budgets', async () => {
+  const pages = { open: 0, closed: 0 }
+  main.testHooks.execGh = async () => {
+    throw new Error('gh unavailable')
+  }
+  const urls: string[] = []
+  main.testHooks.fetch = async (url) => {
+    urls.push(url)
+    const state = url.includes('state=open') ? 'open' : 'closed'
+    pages[state] += 1
+    const number = (state === 'open' ? 1000 : 2000) + pages[state]
+    return jsonResponse(
+      [{ number, title: `PR ${number}`, state, html_url: `https://example.test/${number}`, updated_at: '2025-01-01T00:00:00Z', labels: [], head: {}, base: {} }],
+      `${url.split('&page=')[0]}&page=${pages[state] + 1}`
+    )
+  }
+  try {
+    const result = await main.fetchPullRequests('example/repo', process.cwd())
+    assert.equal(result.error, undefined)
+    assert.deepEqual(pages, { open: 10, closed: 2 })
+    assert.ok(urls.some((u) => u.includes('/pulls?state=open&per_page=100')))
+    assert.ok(urls.some((u) => u.includes('/pulls?state=closed&per_page=100')))
+    assert.equal(result.pullRequests.length, 12)
+  } finally {
+    main.testHooks.execGh = null
+    main.testHooks.fetch = null
+  }
+})
+
 test('worker registers repo.getContext handler and answers requests', async () => {
   const host = mockHost({
     capabilities: ['storage:own', 'workspace:read', 'agent:read'],

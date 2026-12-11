@@ -120,6 +120,21 @@ test('renders repo context and switches tabs', async () => {
   await view.unmount()
 })
 
+test('the Open filter treats drafts as open, matching GitHub', async () => {
+  const host = mockHost({ requests: { 'repo.getContext': () => sampleContext } })
+  const view = await mount(panel, { host })
+  await view.settled()
+  await view.select({ role: 'tablist' }, 'prs')
+  await view.settled()
+  assert.ok(view.find({ text: /PRs 2/ }))
+  const options = view.find({ label: 'Pull request state' }).props.options.map((o: { label: string }) => o.label)
+  assert.ok(options.includes('Open · 2'))
+  assert.ok(options.includes('Draft · 1'))
+  assert.ok(view.find({ text: 'Add PR support to sidebar' }))
+  assert.ok(view.find({ text: 'Draft PR for testing' }))
+  await view.unmount()
+})
+
 test('the current-branch card opens the pull request for this branch', async () => {
   const branchPr = {
     ...sampleContext.pullRequests[1]!,

@@ -302,172 +302,243 @@ export function parseGitBranches(stdout: string): { branches: GitBranch[]; curre
   return { branches, currentBranch }
 }
 
+const GITHUB_API_HEADERS = {
+  Accept: 'application/vnd.github.v3+json',
+  'User-Agent': 'Orca-Git-Issues-Plugin'
+}
+
+/**
+ * Open issues and PRs are read first and separately, so recent closed/merged history can never
+ * push an older open item off a single `--state all` page. The cap is well above a human queue;
+ * the UI shows open items, plus recent history for the Closed/Merged filters.
+ */
+const OPEN_LIMIT = 1000
+const HISTORY_LIMIT = 200
+const REST_PAGE_SIZE = 100
+
+function runGh(args: string[], cwd: string): Promise<{ stdout: string }> {
+  if (testHooks.execGh) return testHooks.execGh(args)
+  return exec('gh', args, { cwd, env: EXEC_ENV, timeout: 15000, maxBuffer: 8 * 1024 * 1024 })
+}
+
+/** Why the gh CLI failed, for an error message that would otherwise name only the REST fallback's failure. */
+function ghFailureReason(err: any): string {
+  const stderr = typeof err?.stderr === 'string' ? err.stderr.trim() : ''
+  const reason = String(stderr || err?.message || err).split('\n')[0]
+  return reason.length > 300 ? `${reason.slice(0, 300)}…` : reason
+}
+
+function dedupeByNumber<T extends { number: number }>(items: T[]): T[] {
+  const byNumber = new Map<number, T>()
+  for (const item of items) {
+    if (!byNumber.has(item.number)) byNumber.set(item.number, item)
+  }
+  return [...byNumber.values()]
+}
+
+/** The next URL from a GitHub `Link: <…>; rel="next"` header, if one is present. */
+function nextPageUrl(link: string | null): string | null {
+  const match = link?.match(/<([^>]+)>\s*;\s*rel="next"/)
+  return match ? match[1] : null
+}
+
+/** Reads every page of a GitHub REST list, capped so one enormous repo cannot stall the panel. */
+async function fetchAllPages(url: string, maxPages: number): Promise<any[]> {
+  const items: any[] = []
+  let next: string | null = url
+  for (let page = 0; next && page < maxPages; page++) {
+    const response = await (testHooks.fetch ?? fetch)(next, { headers: GITHUB_API_HEADERS })
+    if (!response.ok) throw new Error(`HTTP ${response.status} ${response.statusText}`)
+    const raw = await response.json()
+    if (!Array.isArray(raw)) throw new Error('unexpected GitHub API response')
+    items.push(...raw)
+    next = nextPageUrl(response.headers.get('link'))
+  }
+  return items
+}
+
+async function listIssuesWithGh(repoSlug: string, cwd: string, state: string, limit: number): Promise<any[]> {
+  const { stdout } = await runGh(
+    ['issue', 'list', '--repo', repoSlug, '--state', state, '--limit', String(limit), '--json', 'number,title,state,url,author,updatedAt,labels'],
+    cwd
+  )
+  const raw = JSON.parse(stdout)
+  if (!Array.isArray(raw)) throw new Error('unexpected gh issue list output')
+  return raw
+}
+
+async function listPullRequestsWithGh(repoSlug: string, cwd: string, state: string, limit: number): Promise<any[]> {
+  const { stdout } = await runGh(
+    [
+      'pr',
+      'list',
+      '--repo',
+      repoSlug,
+      '--state',
+      state,
+      '--limit',
+      String(limit),
+      '--json',
+      'number,title,state,isDraft,url,author,updatedAt,headRefName,baseRefName,labels,mergedAt'
+    ],
+    cwd
+  )
+  const raw = JSON.parse(stdout)
+  if (!Array.isArray(raw)) throw new Error('unexpected gh pr list output')
+  return raw
+}
+
+function mapGhIssue(item: any, repoSlug: string): GitIssue {
+  return {
+    number: Number(item.number),
+    title: String(item.title ?? ''),
+    state: String(item.state).toUpperCase() === 'CLOSED' ? 'CLOSED' : 'OPEN',
+    url: String(item.url ?? `https://github.com/${repoSlug}/issues/${item.number}`),
+    author: item.author?.login || item.author?.name || undefined,
+    updatedAt: String(item.updatedAt ?? ''),
+    updatedAtMs: item.updatedAt ? new Date(item.updatedAt).getTime() : undefined,
+    labels: Array.isArray(item.labels)
+      ? item.labels.map((l: any) => ({ name: String(l.name), color: l.color ? String(l.color) : undefined }))
+      : [],
+    commentsCount: typeof item.commentsCount === 'number' ? item.commentsCount : undefined
+  }
+}
+
+function mapRestIssue(item: any, repoSlug: string): GitIssue {
+  return {
+    number: Number(item.number),
+    title: String(item.title ?? ''),
+    state: String(item.state).toUpperCase() === 'CLOSED' ? 'CLOSED' : 'OPEN',
+    url: String(item.html_url ?? `https://github.com/${repoSlug}/issues/${item.number}`),
+    author: item.user?.login || undefined,
+    updatedAt: String(item.updated_at ?? ''),
+    updatedAtMs: item.updated_at ? new Date(item.updated_at).getTime() : undefined,
+    labels: Array.isArray(item.labels)
+      ? item.labels.map((l: any) => ({ name: String(l.name), color: l.color ? String(l.color) : undefined }))
+      : [],
+    commentsCount: typeof item.comments === 'number' ? item.comments : undefined
+  }
+}
+
+function mapGhPullRequest(item: any, repoSlug: string): GitPullRequest {
+  const upper = String(item.state).toUpperCase()
+  return {
+    number: Number(item.number),
+    title: String(item.title ?? ''),
+    state: upper === 'MERGED' ? 'MERGED' : upper === 'CLOSED' ? 'CLOSED' : 'OPEN',
+    isDraft: Boolean(item.isDraft),
+    url: String(item.url ?? `https://github.com/${repoSlug}/pull/${item.number}`),
+    author: item.author?.login || item.author?.name || undefined,
+    updatedAt: String(item.updatedAt ?? ''),
+    updatedAtMs: item.updatedAt ? new Date(item.updatedAt).getTime() : undefined,
+    mergedAt: item.mergedAt ? String(item.mergedAt) : undefined,
+    headRefName: item.headRefName ? String(item.headRefName) : undefined,
+    baseRefName: item.baseRefName ? String(item.baseRefName) : undefined,
+    labels: Array.isArray(item.labels)
+      ? item.labels.map((l: any) => ({ name: String(l.name), color: l.color ? String(l.color) : undefined }))
+      : []
+  }
+}
+
+function mapRestPullRequest(item: any, repoSlug: string): GitPullRequest {
+  return {
+    number: Number(item.number),
+    title: String(item.title ?? ''),
+    state: item.merged_at ? 'MERGED' : String(item.state).toUpperCase() === 'CLOSED' ? 'CLOSED' : 'OPEN',
+    isDraft: Boolean(item.draft),
+    url: String(item.html_url ?? `https://github.com/${repoSlug}/pull/${item.number}`),
+    author: item.user?.login || undefined,
+    updatedAt: String(item.updated_at ?? ''),
+    updatedAtMs: item.updated_at ? new Date(item.updated_at).getTime() : undefined,
+    mergedAt: item.merged_at ? String(item.merged_at) : undefined,
+    headRefName: item.head?.ref ? String(item.head.ref) : undefined,
+    baseRefName: item.base?.ref ? String(item.base.ref) : undefined,
+    labels: Array.isArray(item.labels)
+      ? item.labels.map((l: any) => ({ name: String(l.name), color: l.color ? String(l.color) : undefined }))
+      : []
+  }
+}
+
 export async function fetchGitHubIssues(repoSlug: string, cwd: string): Promise<{ issues: GitIssue[]; error?: string }> {
+  let ghReason = ''
   // Option A: Try GitHub CLI first (uses local existing user session)
   try {
-    const { stdout } = await exec(
-      'gh',
-      ['issue', 'list', '--repo', repoSlug, '--state', 'all', '--limit', '50', '--json', 'number,title,state,url,author,updatedAt,labels'],
-      { cwd, env: EXEC_ENV, timeout: 10000 }
-    )
-    const raw = JSON.parse(stdout)
-    if (Array.isArray(raw)) {
-      const issues: GitIssue[] = raw.map((item: any) => ({
-        number: Number(item.number),
-        title: String(item.title ?? ''),
-        state: String(item.state).toUpperCase() === 'CLOSED' ? 'CLOSED' : 'OPEN',
-        url: String(item.url ?? `https://github.com/${repoSlug}/issues/${item.number}`),
-        author: item.author?.login || item.author?.name || undefined,
-        updatedAt: String(item.updatedAt ?? ''),
-        updatedAtMs: item.updatedAt ? new Date(item.updatedAt).getTime() : undefined,
-        labels: Array.isArray(item.labels)
-          ? item.labels.map((l: any) => ({ name: String(l.name), color: l.color ? String(l.color) : undefined }))
-          : [],
-        commentsCount: typeof item.commentsCount === 'number' ? item.commentsCount : undefined
-      }))
-      return { issues }
-    }
+    const [open, closed] = await Promise.all([
+      listIssuesWithGh(repoSlug, cwd, 'open', OPEN_LIMIT),
+      listIssuesWithGh(repoSlug, cwd, 'closed', HISTORY_LIMIT)
+    ])
+    const issues = dedupeByNumber([...open, ...closed].map((item) => mapGhIssue(item, repoSlug)))
+    return { issues }
   } catch (ghErr: any) {
+    ghReason = ghFailureReason(ghErr)
     console.error('GH CLI ERROR:', ghErr?.message || String(ghErr), ghErr?.stderr)
     // If gh CLI fails, fall through to public API
   }
 
   // Option B: Public GitHub REST API fallback
   try {
-    const response = await fetch(`https://api.github.com/repos/${repoSlug}/issues?state=all&per_page=50`, {
-      headers: {
-        Accept: 'application/vnd.github.v3+json',
-        'User-Agent': 'Orca-Git-Issues-Plugin'
-      }
-    })
-
-    if (!response.ok) {
-      return {
-        issues: [],
-        error: `GitHub API error: HTTP ${response.status} ${response.statusText}`
-      }
-    }
-
-    const raw = await response.json()
-    if (Array.isArray(raw)) {
-      // Exclude pull requests (GitHub API returns PRs in issues endpoint if pull_request key exists)
-      const issues: GitIssue[] = raw
-        .filter((item: any) => !item.pull_request)
-        .map((item: any) => ({
-          number: Number(item.number),
-          title: String(item.title ?? ''),
-          state: String(item.state).toUpperCase() === 'CLOSED' ? 'CLOSED' : 'OPEN',
-          url: String(item.html_url ?? `https://github.com/${repoSlug}/issues/${item.number}`),
-          author: item.user?.login || undefined,
-          updatedAt: String(item.updated_at ?? ''),
-          updatedAtMs: item.updated_at ? new Date(item.updated_at).getTime() : undefined,
-          labels: Array.isArray(item.labels)
-            ? item.labels.map((l: any) => ({ name: String(l.name), color: l.color ? String(l.color) : undefined }))
-            : [],
-          commentsCount: typeof item.comments === 'number' ? item.comments : undefined
-        }))
-      return { issues }
-    }
+    const [open, closed] = await Promise.all([
+      fetchAllPages(
+        `https://api.github.com/repos/${repoSlug}/issues?state=open&per_page=${REST_PAGE_SIZE}`,
+        Math.ceil(OPEN_LIMIT / REST_PAGE_SIZE)
+      ),
+      fetchAllPages(
+        `https://api.github.com/repos/${repoSlug}/issues?state=closed&per_page=${REST_PAGE_SIZE}`,
+        Math.ceil(HISTORY_LIMIT / REST_PAGE_SIZE)
+      )
+    ])
+    // /issues also returns PRs, and they count against the page budget before this filter (#15).
+    const issues = dedupeByNumber(
+      [...open, ...closed].filter((item) => !item.pull_request).map((item) => mapRestIssue(item, repoSlug))
+    )
+    return { issues }
   } catch (apiErr: any) {
     return {
       issues: [],
-      error: `Failed to fetch issues: ${apiErr?.message || String(apiErr)}`
+      error: `Failed to fetch issues: ${apiErr?.message || String(apiErr)}${ghReason ? ` (gh CLI: ${ghReason})` : ''}`
     }
   }
-
-  return { issues: [] }
 }
 
 export async function fetchPullRequests(
   repoSlug: string,
   cwd: string
 ): Promise<{ pullRequests: GitPullRequest[]; error?: string }> {
+  let ghReason = ''
   // Option A: Try GitHub CLI first (uses local existing user session)
   try {
-    const { stdout } = await exec(
-      'gh',
-      [
-        'pr',
-        'list',
-        '--repo',
-        repoSlug,
-        '--state',
-        'all',
-        '--limit',
-        '50',
-        '--json',
-        'number,title,state,isDraft,url,author,updatedAt,headRefName,baseRefName,labels,mergedAt'
-      ],
-      { cwd, env: EXEC_ENV, timeout: 10000 }
-    )
-    const raw = JSON.parse(stdout)
-    if (Array.isArray(raw)) {
-      const pullRequests: GitPullRequest[] = raw.map((item: any) => ({
-        number: Number(item.number),
-        title: String(item.title ?? ''),
-        state: String(item.state).toUpperCase() === 'MERGED' ? 'MERGED' : String(item.state).toUpperCase() === 'CLOSED' ? 'CLOSED' : 'OPEN',
-        isDraft: Boolean(item.isDraft),
-        url: String(item.url ?? `https://github.com/${repoSlug}/pull/${item.number}`),
-        author: item.author?.login || item.author?.name || undefined,
-        updatedAt: String(item.updatedAt ?? ''),
-        updatedAtMs: item.updatedAt ? new Date(item.updatedAt).getTime() : undefined,
-        mergedAt: item.mergedAt ? String(item.mergedAt) : undefined,
-        headRefName: item.headRefName ? String(item.headRefName) : undefined,
-        baseRefName: item.baseRefName ? String(item.baseRefName) : undefined,
-        labels: Array.isArray(item.labels)
-          ? item.labels.map((l: any) => ({ name: String(l.name), color: l.color ? String(l.color) : undefined }))
-          : []
-      }))
-      return { pullRequests }
-    }
+    const [open, closed] = await Promise.all([
+      listPullRequestsWithGh(repoSlug, cwd, 'open', OPEN_LIMIT),
+      listPullRequestsWithGh(repoSlug, cwd, 'closed', HISTORY_LIMIT)
+    ])
+    // `--state closed` includes merged PRs; open rows win a number collision.
+    const pullRequests = dedupeByNumber([...open, ...closed].map((item) => mapGhPullRequest(item, repoSlug)))
+    return { pullRequests }
   } catch (ghErr: any) {
+    ghReason = ghFailureReason(ghErr)
     console.error('GH PR CLI ERROR:', ghErr?.message || String(ghErr), ghErr?.stderr)
   }
 
   // Option B: Public GitHub REST API fallback
   try {
-    const response = await fetch(`https://api.github.com/repos/${repoSlug}/pulls?state=all&per_page=50`, {
-      headers: {
-        Accept: 'application/vnd.github.v3+json',
-        'User-Agent': 'Orca-Git-Issues-Plugin'
-      }
-    })
-
-    if (!response.ok) {
-      return {
-        pullRequests: [],
-        error: `GitHub API error: HTTP ${response.status} ${response.statusText}`
-      }
-    }
-
-    const raw = await response.json()
-    if (Array.isArray(raw)) {
-      const pullRequests: GitPullRequest[] = raw.map((item: any) => ({
-        number: Number(item.number),
-        title: String(item.title ?? ''),
-        state: item.merged_at ? 'MERGED' : String(item.state).toUpperCase() === 'CLOSED' ? 'CLOSED' : 'OPEN',
-        isDraft: Boolean(item.draft),
-        url: String(item.html_url ?? `https://github.com/${repoSlug}/pull/${item.number}`),
-        author: item.user?.login || undefined,
-        updatedAt: String(item.updated_at ?? ''),
-        updatedAtMs: item.updated_at ? new Date(item.updated_at).getTime() : undefined,
-        mergedAt: item.merged_at ? String(item.merged_at) : undefined,
-        headRefName: item.head?.ref ? String(item.head.ref) : undefined,
-        baseRefName: item.base?.ref ? String(item.base.ref) : undefined,
-        labels: Array.isArray(item.labels)
-          ? item.labels.map((l: any) => ({ name: String(l.name), color: l.color ? String(l.color) : undefined }))
-          : []
-      }))
-      return { pullRequests }
-    }
+    const [open, closed] = await Promise.all([
+      fetchAllPages(
+        `https://api.github.com/repos/${repoSlug}/pulls?state=open&per_page=${REST_PAGE_SIZE}`,
+        Math.ceil(OPEN_LIMIT / REST_PAGE_SIZE)
+      ),
+      fetchAllPages(
+        `https://api.github.com/repos/${repoSlug}/pulls?state=closed&per_page=${REST_PAGE_SIZE}`,
+        Math.ceil(HISTORY_LIMIT / REST_PAGE_SIZE)
+      )
+    ])
+    const pullRequests = dedupeByNumber([...open, ...closed].map((item) => mapRestPullRequest(item, repoSlug)))
+    return { pullRequests }
   } catch (apiErr: any) {
     return {
       pullRequests: [],
-      error: `Failed to fetch PRs: ${apiErr?.message || String(apiErr)}`
+      error: `Failed to fetch PRs: ${apiErr?.message || String(apiErr)}${ghReason ? ` (gh CLI: ${ghReason})` : ''}`
     }
   }
-
-  return { pullRequests: [] }
 }
 
 export interface WorkspaceEntry {
@@ -960,8 +1031,10 @@ export const testHooks: {
   beforePublish: ((context: RepoContext) => Promise<void>) | null
   afterChoicesRead: (() => Promise<void>) | null
   execOrca: ((cli: string, args: string[]) => Promise<{ stdout: string }>) | null
+  execGh: ((args: string[]) => Promise<{ stdout: string }>) | null
+  fetch: ((url: string, init?: RequestInit) => Promise<Response>) | null
   cloneRoots: string[] | null
-} = { beforePublish: null, afterChoicesRead: null, execOrca: null, cloneRoots: null }
+} = { beforePublish: null, afterChoicesRead: null, execOrca: null, execGh: null, fetch: null, cloneRoots: null }
 
 async function publish(orca: OrcaWorkerApi, state: WorkerState, context: RepoContext): Promise<RepoContext> {
   if (testHooks.beforePublish) await testHooks.beforePublish(context)
