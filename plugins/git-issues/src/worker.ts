@@ -486,7 +486,7 @@ export async function fetchGitHubIssues(repoSlug: string, cwd: string): Promise<
         Math.ceil(HISTORY_LIMIT / REST_PAGE_SIZE)
       )
     ])
-    // Exclude pull requests (GitHub API returns PRs in issues endpoint if pull_request key exists)
+    // /issues also returns PRs, and they count against the page budget before this filter (#15).
     const issues = dedupeByNumber(
       [...open, ...closed].filter((item) => !item.pull_request).map((item) => mapRestIssue(item, repoSlug))
     )
