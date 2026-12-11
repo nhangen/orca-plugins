@@ -70,7 +70,8 @@ test('fetchPullRequests reads open items separately so recent history cannot tru
     if (state === 'closed') {
       return {
         stdout: JSON.stringify([
-          { number: 2, title: 'Merged recently', state: 'MERGED', isDraft: false, url: 'https://example.test/2', updatedAt: '2025-01-01T00:00:00Z', mergedAt: '2025-01-01T00:00:00Z', labels: [] }
+          { number: 2, title: 'Merged recently', state: 'MERGED', isDraft: false, url: 'https://example.test/2', updatedAt: '2025-01-01T00:00:00Z', mergedAt: '2025-01-01T00:00:00Z', labels: [] },
+          { number: 3, title: 'Old but open', state: 'MERGED', isDraft: false, url: 'https://example.test/3', updatedAt: '2025-01-02T00:00:00Z', mergedAt: '2025-01-02T00:00:00Z', labels: [] }
         ])
       }
     }
@@ -80,8 +81,9 @@ test('fetchPullRequests reads open items separately so recent history cannot tru
     const result = await main.fetchPullRequests('example/repo', process.cwd())
     assert.deepEqual(result.pullRequests.map((p) => p.number).sort(), [2, 3])
     assert.equal(result.pullRequests.find((p) => p.number === 2)?.state, 'MERGED')
-    const states = calls.map((args) => args[args.indexOf('--state') + 1]).sort()
-    assert.deepEqual(states, ['closed', 'open'])
+    assert.equal(result.pullRequests.find((p) => p.number === 3)?.state, 'OPEN')
+    const limits = Object.fromEntries(calls.map((args) => [args[args.indexOf('--state') + 1], args[args.indexOf('--limit') + 1]]))
+    assert.deepEqual(limits, { open: '1000', closed: '200' })
   } finally {
     main.testHooks.execGh = null
   }
@@ -111,8 +113,8 @@ test('fetchGitHubIssues reads open items separately so recent history cannot tru
   try {
     const result = await main.fetchGitHubIssues('example/repo', process.cwd())
     assert.deepEqual(result.issues.map((i) => i.number).sort(), [41, 42])
-    const states = calls.map((args) => args[args.indexOf('--state') + 1]).sort()
-    assert.deepEqual(states, ['closed', 'open'])
+    const limits = Object.fromEntries(calls.map((args) => [args[args.indexOf('--state') + 1], args[args.indexOf('--limit') + 1]]))
+    assert.deepEqual(limits, { open: '1000', closed: '200' })
   } finally {
     main.testHooks.execGh = null
   }
