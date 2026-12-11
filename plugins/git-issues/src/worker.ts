@@ -324,7 +324,8 @@ function runGh(args: string[], cwd: string): Promise<{ stdout: string }> {
 /** Why the gh CLI failed, for an error message that would otherwise name only the REST fallback's failure. */
 function ghFailureReason(err: any): string {
   const stderr = typeof err?.stderr === 'string' ? err.stderr.trim() : ''
-  return stderr || err?.message || String(err)
+  const reason = String(stderr || err?.message || err).split('\n')[0]
+  return reason.length > 300 ? `${reason.slice(0, 300)}…` : reason
 }
 
 function dedupeByNumber<T extends { number: number }>(items: T[]): T[] {

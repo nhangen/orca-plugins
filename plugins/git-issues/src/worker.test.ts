@@ -192,6 +192,23 @@ test('a REST failure after gh fails reports both causes', async () => {
   }
 })
 
+test('the gh reason in a fallback error is one bounded line', async () => {
+  main.testHooks.execGh = async () => {
+    throw Object.assign(new Error('Command failed: gh'), { stderr: `first line ${'x'.repeat(1000)}\nsecond line\n` })
+  }
+  main.testHooks.fetch = async () => new Response('{}', { status: 403, statusText: 'rate limit exceeded' })
+  try {
+    const { error } = await main.fetchGitHubIssues('example/repo', process.cwd())
+    const reason = (error ?? '').split('(gh CLI: ')[1] ?? ''
+    assert.ok(reason.startsWith('first line'))
+    assert.ok(!reason.includes('second line'))
+    assert.ok(reason.length <= 302)
+  } finally {
+    main.testHooks.execGh = null
+    main.testHooks.fetch = null
+  }
+})
+
 test('the REST fallback stops paging at the open and history budgets', async () => {
   const pages = { open: 0, closed: 0 }
   main.testHooks.execGh = async () => {
