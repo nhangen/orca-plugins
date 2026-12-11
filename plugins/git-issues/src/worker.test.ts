@@ -174,6 +174,24 @@ test('the REST fallback reads open issues across pages, separately from history,
   }
 })
 
+test('a REST failure after gh fails reports both causes', async () => {
+  main.testHooks.execGh = async () => {
+    throw Object.assign(new Error('Command failed: gh'), { stderr: 'gh: To get started with GitHub CLI, please run: gh auth login\n' })
+  }
+  main.testHooks.fetch = async () => new Response('{}', { status: 403, statusText: 'rate limit exceeded' })
+  try {
+    const issues = await main.fetchGitHubIssues('example/repo', process.cwd())
+    assert.match(issues.error ?? '', /HTTP 403/)
+    assert.match(issues.error ?? '', /gh auth login/)
+    const prs = await main.fetchPullRequests('example/repo', process.cwd())
+    assert.match(prs.error ?? '', /HTTP 403/)
+    assert.match(prs.error ?? '', /gh auth login/)
+  } finally {
+    main.testHooks.execGh = null
+    main.testHooks.fetch = null
+  }
+})
+
 test('the REST fallback stops paging at the open and history budgets', async () => {
   const pages = { open: 0, closed: 0 }
   main.testHooks.execGh = async () => {

@@ -321,6 +321,12 @@ function runGh(args: string[], cwd: string): Promise<{ stdout: string }> {
   return exec('gh', args, { cwd, env: EXEC_ENV, timeout: 15000 })
 }
 
+/** Why the gh CLI failed, for an error message that would otherwise name only the REST fallback's failure. */
+function ghFailureReason(err: any): string {
+  const stderr = typeof err?.stderr === 'string' ? err.stderr.trim() : ''
+  return stderr || err?.message || String(err)
+}
+
 function dedupeByNumber<T extends { number: number }>(items: T[]): T[] {
   const byNumber = new Map<number, T>()
   for (const item of items) {
@@ -453,6 +459,7 @@ function mapRestPullRequest(item: any, repoSlug: string): GitPullRequest {
 }
 
 export async function fetchGitHubIssues(repoSlug: string, cwd: string): Promise<{ issues: GitIssue[]; error?: string }> {
+  let ghReason = ''
   // Option A: Try GitHub CLI first (uses local existing user session)
   try {
     const [open, closed] = await Promise.all([
@@ -462,6 +469,7 @@ export async function fetchGitHubIssues(repoSlug: string, cwd: string): Promise<
     const issues = dedupeByNumber([...open, ...closed].map((item) => mapGhIssue(item, repoSlug)))
     return { issues }
   } catch (ghErr: any) {
+    ghReason = ghFailureReason(ghErr)
     console.error('GH CLI ERROR:', ghErr?.message || String(ghErr), ghErr?.stderr)
     // If gh CLI fails, fall through to public API
   }
@@ -486,7 +494,7 @@ export async function fetchGitHubIssues(repoSlug: string, cwd: string): Promise<
   } catch (apiErr: any) {
     return {
       issues: [],
-      error: `Failed to fetch issues: ${apiErr?.message || String(apiErr)}`
+      error: `Failed to fetch issues: ${apiErr?.message || String(apiErr)}${ghReason ? ` (gh CLI: ${ghReason})` : ''}`
     }
   }
 }
@@ -495,6 +503,7 @@ export async function fetchPullRequests(
   repoSlug: string,
   cwd: string
 ): Promise<{ pullRequests: GitPullRequest[]; error?: string }> {
+  let ghReason = ''
   // Option A: Try GitHub CLI first (uses local existing user session)
   try {
     const [open, closed] = await Promise.all([
@@ -505,6 +514,7 @@ export async function fetchPullRequests(
     const pullRequests = dedupeByNumber([...open, ...closed].map((item) => mapGhPullRequest(item, repoSlug)))
     return { pullRequests }
   } catch (ghErr: any) {
+    ghReason = ghFailureReason(ghErr)
     console.error('GH PR CLI ERROR:', ghErr?.message || String(ghErr), ghErr?.stderr)
   }
 
@@ -525,7 +535,7 @@ export async function fetchPullRequests(
   } catch (apiErr: any) {
     return {
       pullRequests: [],
-      error: `Failed to fetch PRs: ${apiErr?.message || String(apiErr)}`
+      error: `Failed to fetch PRs: ${apiErr?.message || String(apiErr)}${ghReason ? ` (gh CLI: ${ghReason})` : ''}`
     }
   }
 }
